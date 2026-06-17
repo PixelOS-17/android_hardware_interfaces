@@ -28,15 +28,14 @@ namespace hardware {
 namespace bluetooth {
 namespace hci {
 
-MctProtocol::MctProtocol(int* fds, PacketReadCallback event_cb,
-                         PacketReadCallback acl_cb)
+MctProtocol::MctProtocol(int* fds, PacketReadCallback event_cb, PacketReadCallback acl_cb)
     : event_cb_(event_cb),
       acl_cb_(acl_cb),
       event_packetizer_([this]() { OnEventPacketReady(); }),
       acl_packetizer_([this]() { OnAclDataPacketReady(); }) {
-  for (int i = 0; i < CH_MAX; i++) {
-    uart_fds_[i] = fds[i];
-  }
+    for (int i = 0; i < CH_MAX; i++) {
+        uart_fds_[i] = fds[i];
+    }
 }
 
 size_t MctProtocol::Send(uint8_t type, const uint8_t* data, size_t length) {
@@ -52,20 +51,38 @@ size_t MctProtocol::Send(uint8_t type, const uint8_t* data, size_t length) {
   return 0;
 }
 
+size_t MctProtocol::WriteSafely(int fd, const uint8_t* data, size_t length) {
+  size_t remaining_bytes = length;
+  while (remaining_bytes > 0) {
+    ssize_t ret = TEMP_FAILURE_RETRY(write(fd, data, remaining_bytes));
+    if (ret == -1) {
+      if (errno == EAGAIN) continue;
+      ALOGE("%s error writing to UART (%s)", __func__, strerror(errno));
+      break;
+    } else if (ret == 0) {
+      ALOGE("%s zero bytes written - something went wrong...", __func__);
+      break;
+    } else if (ret == remaining_bytes) {
+      return length;
+    }
+    remaining_bytes -= ret;
+    data += ret;
+  }
+  return length - remaining_bytes;
+}
+
 void MctProtocol::OnEventPacketReady() {
-  event_cb_(event_packetizer_.GetPacket());
+  PacketReadCallback cb = event_cb_;
+  HciPacketType type = event_packetizer_.GetPacketType();
+  const std::vector<uint8_t>& data = event_packetizer_.GetPacket();
+  cb(data);
 }
 
 void MctProtocol::OnAclDataPacketReady() {
-  acl_cb_(acl_packetizer_.GetPacket());
-}
-
-void MctProtocol::OnEventDataReady(int fd) {
-  event_packetizer_.OnDataReady(fd, HCI_PACKET_TYPE_EVENT);
-}
-
-void MctProtocol::OnAclDataReady(int fd) {
-  acl_packetizer_.OnDataReady(fd, HCI_PACKET_TYPE_ACL_DATA);
+  PacketReadCallback cb = acl_cb_;
+  HciPacketType type = acl_packetizer_.GetPacketType();
+  const std::vector<uint8_t>& data = acl_packetizer_.GetPacket();
+  cb(data);
 }
 
 }  // namespace hci
